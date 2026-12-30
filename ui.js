@@ -14,7 +14,7 @@ const worldStatus=(frame)=>release?(frame.interpolated?'Previsión mundial · ho
 const modelWaves={'WAM':'ecmwf_wam','GFS Wave':'ncep_gfswave025'};const wavePacks=new Map();let loadWaveToken=0,waveMasks=new Map();
 const modelAir={IFS:'ecmwf_ifs025',GFS:'gfs_global',ICON:'dwd_icon_global_native'},airPacks=new Map();let loadAirToken=0;
 const useMode=m=>m==='1'?localCompute:state.air==='IFS'?(['0','9'].includes(m)||localCompute&&Object.hasOwn(layerFields,m)):localCompute&&Object.hasOwn(layerFields,m);
-function selectedPack(){return state.mode==='1'?(localCompute?hourPack:wavePacks.get(modelWaves[state.sea])):state.air==='IFS'?hourPack:airPacks.get(modelAir[state.air]);}
+function selectedPack(){return state.mode==='1'?(wavePacks.get(modelWaves[state.sea])??null):state.air==='IFS'?hourPack:airPacks.get(modelAir[state.air]);}
 async function loadAir(){const model=modelAir[state.air],token=++loadAirToken;if(airPacks.has(model)){alignPack(airPacks.get(model));hourUpdate();return;}
  text('status','Cargando datos del modelo seleccionado…');try{const r=await fetch('/'+model+'.json');if(!r.ok)throw Error();const d=await r.json(),sample=y=>Array.isArray(y)&&y.length===108&&y.every(n=>n===null||Number.isFinite(n));if(d.format!=='windswell-world-air-1'||d.model!==model||d.frames.length!==96||d.frames.some((x,i)=>x.valid!==d.frames[0].valid+i*3600||!['wind','gust','east','north','pressure','cloud','precipitation','snowfall','cape'].every(k=>sample(x[k]))))throw Error();airPacks.set(model,d);if(state.mode!=='1'&&useMode(state.mode)&&model===modelAir[state.air]&&token===loadAirToken){alignPack(d);hourUpdate();}}catch{if(state.mode!=='1'&&token===loadAirToken)text('status','No están disponibles los datos del modelo seleccionado.');}} 
 const units={wind:'km/h',gust:'km/h',waves:'m',precipitation:'mm',cloud:'%',snowfall:'cm',cape:'J/kg',pressure:'hPa',vorticity:'×10⁻⁵ s⁻¹',dew:'°C',humidity:'%',radiation:'W/m²',cloudLow:'%'};
@@ -23,25 +23,29 @@ function seaAt(a,b){const x=((b+180)%360+360)%360-180,index=x<0?0:1,key=index;if
  }const p=waveMasks.get(key);if(!p||Math.abs(a)>85.05)return false;
  const u=Math.min(p.width-1,Math.round((x+(index===0?180:0))*p.width/180)),v=Math.max(0,Math.min(p.height-1,Math.round((merc(85.05)-merc(a))*p.height/(2*merc(85.05)))));return p.ctx.getImageData(u,v,1,1).data[3]>=250;}
 function alignPack(d){const keep=start+Number($('hour').value)*3600000;start=d.frames[0].valid*1000;$('hour').max=String(d.frames.length-1);$('hour').value=String(Math.max(0,Math.min(d.frames.length-1,Math.floor((keep-start)/3600000))));$('dates').replaceChildren();makeDays();}
-async function loadWave(){if(localCompute)return;const model=modelWaves[state.sea],token=++loadWaveToken;if(wavePacks.has(model)){alignPack(wavePacks.get(model));hourUpdate();return;}
+async function loadWave(){const model=modelWaves[state.sea],token=++loadWaveToken;if(wavePacks.has(model)){alignPack(wavePacks.get(model));hourUpdate();return;}
  try{const r=await fetch('/'+model+'.json');if(!r.ok)throw Error();const d=await r.json();const sample=y=>Array.isArray(y)&&y.length===108&&y.every(n=>n===null||Number.isFinite(n));if(d.format!=='windswell-world-waves-1'||d.model!==model||d.frames.length!==96||d.frames.some((x,i)=>x.valid!==d.frames[0].valid+i*3600||!sample(x.waves)||!sample(x.direction)))throw Error();wavePacks.set(model,d);if(state.mode==='1'&&state.sea&&model===modelWaves[state.sea]&&token===loadWaveToken){alignPack(d);hourUpdate();}}
  catch{if(state.mode==='1'&&token===loadWaveToken)text('status',release?'Previsión marina no disponible.':'No está disponible la muestra local de oleaje.');}}
 let inFlightFrame=null,renderQueued=null,blobKeys=new Map();
+let frameWatch=null;const frameRetry=new Map();
+function armFrameWatch(g){clearTimeout(frameWatch);frameWatch=setTimeout(()=>{if(!pendingHour||pendingHour.g!==g)return;const n=frameRetry.get(g)||0;inFlightFrame=null;renderQueued=null;pendingHour=null;if(n<1){frameRetry.set(g,n+1);text('status','Reintentando la capa…');requestHour(true);}else{frameRetry.delete(g);reading('Sin datos');text('status','No se pudo cargar la capa. Prueba otra hora o capa.');}},20000);}
 const packTokens=new WeakMap();let packCounter=0;
 function packToken(pack){if(!packTokens.has(pack))packTokens.set(pack,++packCounter);return packTokens.get(pack);}
 const clientFrames=localCompute&&typeof Worker==='function'?new Worker('/frame_worker.mjs',{type:'module'}):null;
-function revoke(g){for(const u of blobKeys.get(g)??[])URL.revokeObjectURL(u);blobKeys.delete(g);}
+function revoke(g){const urls=blobKeys.get(g);if(!urls)return;blobKeys.delete(g);// El mapa sigue usando la imagen ya comprometida: si se revoca en el acto, la fuente
+// puede quedarse sin textura (capa en blanco). Se libera 90 s después.
+setTimeout(()=>{for(const u of urls)try{URL.revokeObjectURL(u);}catch(_){}},90000);}
 function discardExcept(g){for(const k of blobKeys.keys())if(k!==g)revoke(k);}
 if(clientFrames)clientFrames.onmessage=e=>{
- const {g,parts,error,regionalUsed}=e.data;inFlightFrame=null;
- if(pendingHour?.g===g){if(error||!Array.isArray(parts)){pendingHour=null;text('status','No se pudo preparar la capa en este navegador.');}else{
+ const {g,parts,error,regionalUsed}=e.data;inFlightFrame=null;try{window.__lastWorker={g,error:!!error,parts:parts&&parts.length,msg:e.data.message||null,geo:parts&&parts.map(p=>[p.w,p.e,p.s,p.n])};}catch(_){}
+ if(pendingHour?.g===g){if(error||!Array.isArray(parts)){pendingHour=null;text('status','No se pudo preparar la capa'+(e.data.message?': '+String(e.data.message).slice(0,90):' en este navegador')+'.');}else{
   if(!regionalUsed)pendingHour.regional=null;
   const urls=[],data=parts.map(({png,vec,...p})=>{const layer={...p,png:URL.createObjectURL(png)};urls.push(layer.png);if(vec){layer.vec=URL.createObjectURL(vec);urls.push(layer.vec);}return layer;});blobKeys.set(g,urls);
-  send({type:'texture',g,mode:Number(pendingHour.mode),parts:data});
+  send({type:'texture',g,mode:pendingHour.num,parts:data});
    // El mapa no se repinta solo al recibir la textura: se le pide un resize tras cargar las imágenes.
    const imgs=data.map(x=>x.png);Promise.all(imgs.map(u=>new Promise(r=>{const i=new Image();i.onload=i.onerror=r;i.src=u;}))).then(()=>{try{atlas.contentWindow.dispatchEvent(new Event('resize'));}catch{}});
  }}
- if(renderQueued){const next=renderQueued;renderQueued=null;inFlightFrame=next;clientFrames.postMessage(next);}
+ if(renderQueued){const next=renderQueued;renderQueued=null;inFlightFrame=next;clientFrames.postMessage(next);armFrameWatch(next.g);}
 };
 const names=['Viento','Mar','Temperatura','Lluvia','Nubes','Nieve','Tormentas','Presión','Giro del viento','Rachas','Rocío','Humedad','Sensación','Radiación','Nubes bajas'];
 const state={mode:'0',air:'IFS',sea:'WAM',motion:true,relief:false,ready:false,sequence:0,point:{a:28.12,b:-15.43},camera:null};
@@ -49,11 +53,11 @@ let start=Math.floor(Date.now()/3600000)*3600000;const fHour=new Intl.DateTimeFo
 const text=(id,t)=>{$(id).textContent=t;};
 function reading(value,unit=''){text('value',value);$('value').toggleAttribute('data-missing',value==='Sin datos');text('read-unit',unit);}
 function send(v){if(port)port.postMessage(JSON.stringify(v));}
-function capture(ev){let x;try{x=JSON.parse(ev.data);}catch{return;}if(!x||typeof x!=='object')return;
- if(x.type==='ready'){state.ready=true;send({type:'motion',on:state.motion});recenter(state.point.a,state.point.b);showLayer(state.mode);if(inspection)paintInspection();if(hourlyPreview)loadHourPreview();}
- else if(x.type==='idle'){state.camera={a:x.a,b:x.b,s:x.s,w:x.w,e:x.e,south:x.south,north:x.north};prepareCanaryLayer();}
+function capture(ev){let x;try{x=JSON.parse(ev.data);}catch{return;}if(!x||typeof x!=='object')return;try{window.__lastAtlas=x.type+':'+(x.g??'')+(x.reason?':'+x.reason:'');}catch(_){}
+ if(x.type==='ready'){state.ready=true;send({type:'motion',on:state.motion});recenter(state.point.a,state.point.b);showLayer(state.mode);if(inspection)paintInspection();loadLand();if(hourlyPreview)loadHourPreview();}
+ else if(x.type==='idle'){state.camera={a:x.a,b:x.b,s:x.s,w:x.w,e:x.e,south:x.south,north:x.north};prepareCanaryLayer();followViewSpan();}
  else if(x.type==='pin'&&Number.isFinite(x.a)&&Number.isFinite(x.b)){setCoordinate(x.a,x.b);}
- else if(x.type==='texture-ready'&&pendingHour?.g===x.g){hourFrame=pendingHour;pendingHour=null;discardExcept(x.g);showHourResult();repaintMap();}
+ else if(x.type==='texture-ready'&&pendingHour?.g===x.g){clearTimeout(frameWatch);frameRetry.delete(x.g);hourFrame=pendingHour;pendingHour=null;discardExcept(x.g);showHourResult();repaintMap();}
  else if(x.type==='texture-failed'&&pendingHour?.g===x.g){const regional=!!pendingHour.regional;pendingHour=null;revoke(x.g);if(regional)requestHour(true);else text('status','No se pudo dibujar la hora elegida.');}
  else if(x.type==='texture-ready'&&inspectionFrame){text('status','Muestra local con datos reales; no es el servicio publicado.');}
  else if(x.type==='texture-failed'&&inspectionFrame){text('status','No se ha podido dibujar el viento de la muestra.');}
@@ -67,10 +71,45 @@ if(hourlyPreview)loadHourPreview();
 function open(t,build){pane.classList.toggle('warn-panel',t===responsiveWarningTitle);pane.classList.toggle('point-panel',t==='Pronóstico detallado');text('dialog-title',t);content.replaceChildren();build(content);if(!pane.open)pane.showModal();}
 function entry(p,label,fn){const n=document.createElement('button');n.className='choice';n.type='button';n.textContent=label;n.addEventListener('click',()=>{pane.close();fn();});p.append(n);return n;}
 function note(p,t){const n=document.createElement('p');n.textContent=t;p.append(n);}
-function pointIntro(){const {a,b}=state.point;text('point-summary',state.mode==='1'?'El detalle marino aún no está disponible.':inCanaryGrid(a,b)?'Condiciones y horas · ECMWF IFS · Canarias':'El detalle por punto está disponible de momento en la zona de Canarias.');}
+function toggleAemet(sea){const a=$('aemet-credit'),sep=$('aemet-sep');if(a)a.hidden=!sea;if(sep)sep.hidden=!sea;}
+let landRings=null,landLoading=null;
+function loadLand(){if(landRings||landLoading)return;landLoading=fetch('/ktgpu/coast-canarias.geojson').then(r=>r.ok?r.json():null).then(d=>{const rings=[];for(const f of d?.features??[]){const g=f.geometry;if(!g)continue;if(g.type==='Polygon')rings.push(g.coordinates[0]);else if(g.type==='MultiPolygon')for(const poly of g.coordinates)rings.push(poly[0]);}landRings=rings;}).catch(()=>{landRings=[];});}
+function inLandRing(a,b,ring){let inside=false;for(let i=0,j=ring.length-1;i<ring.length;j=i++){const xi=ring[i][0],yi=ring[i][1],xj=ring[j][0],yj=ring[j][1];if((yi>a)!==(yj>a)&&b<(xj-xi)*(a-yi)/(yj-yi)+xi)inside=!inside;}return inside;}
+function seaHere(a,b){
+ if(landRings&&landRings.length&&inCanaryGrid(a,b)){for(const r of landRings)if(inLandRing(a,b,r))return false;return true;}
+ return seaAt(a,b);
+}
+function pointIntro(){const {a,b}=state.point;text('point-summary',state.mode==='1'?'Oleaje · estimación de modelo ECMWF WAM · altura y dirección':inCanaryGrid(a,b)?'Condiciones y horas · ECMWF IFS · Canarias':'El detalle por punto está disponible de momento en la zona de Canarias.');}
 function setCoordinate(a,b,name){state.point={a,b,name};text('place',name??`${a.toFixed(2)}, ${b.toFixed(2)}`);pointIntro();paintPoint();prepareCanaryLayer();}
+/** Serie marina del punto (una ubicación, 1 unidad de cuota), como la tarjeta de la app. */
+const marinePoints=new Map();
+function marinePointKey(a,b){return a.toFixed(2)+','+b.toFixed(2);}
+function marinePointValue(a,b,valid){
+ const c=marinePoints.get(marinePointKey(a,b));if(!c||!c.values||Date.now()-c.at>900000)return null;
+ const v=c.values.get(valid);return Number.isFinite(v)?v:null;
+}
+/** Serie marina del punto, como la tarjeta de la app: marine-api, una ubicación, 1 unidad de cuota. */
+function requestMarinePoint(a,b){
+ const key=marinePointKey(a,b),c=marinePoints.get(key);
+ if(c&&(c.busy||Date.now()-c.at<900000))return;
+ marinePoints.set(key,{at:0,busy:true});
+ const u=new URL('https://marine-api.open-meteo.com/v1/marine');
+ u.search=new URLSearchParams({latitude:String(a),longitude:String(b),hourly:'wave_height',models:'ecmwf_wam',forecast_days:'5',timeformat:'unixtime',cell_selection:'sea'});
+ fetch(u).then(r=>r.ok?r.json():Promise.reject(Error('mar '+r.status))).then(j=>{
+  const t=j?.hourly?.time,h=j?.hourly?.wave_height;
+  if(!Array.isArray(t)||!Array.isArray(h)||t.length!==h.length)throw Error('formato marino');
+  const values=new Map();for(let i=0;i<t.length;i++)values.set(t[i],Number.isFinite(h[i])?h[i]:null);
+  marinePoints.set(key,{at:Date.now(),values});
+  if(Math.abs(state.point.a-a)<0.011&&Math.abs(state.point.b-b)<0.011)paintPoint();
+ }).catch(()=>{marinePoints.delete(key);});
+}
 function paintPoint(){const q=hourFrame?.frame??inspectionValues;if(!q)return;const field=layerFields[hourFrame?.mode]??'wind',sea=field==='waves';
- let v;if(release&&isCanaryField(field)&&hourFrame){const sample=regionalSample(q,hourFrame.regional,field,state.point.a,state.point.b);v=sample.value;const title=$('status');title.dataset.windSource=sample.source;text('status',field==='precipitation'&&v===null&&sample.source!=='world'?'Sin datos de lluvia · '+(sample.source==='canary'?'Canarias':'transición IFS'):sample.source==='canary'?'Malla IFS de Canarias · 0,25°':sample.source==='transition'?'Transición entre mallas IFS':'Malla mundial · '+(q.interpolated?'hora interpolada':'hora del modelo'));}
+ let v;if(release&&field==='waves'&&hourFrame){const pa=state.point.a,pb=state.point.b;
+  if(!seaHere(pa,pb)){v=null;text('status','Punto en tierra · el oleaje se lee en el mar');}
+  else{const exact=marinePointValue(pa,pb,q.valid);
+   if(exact!==null){v=exact;text('status','Estimación de modelo · Open-Meteo Marine · ECMWF WAM · punto · '+fHour.format(q.valid*1000)+' UTC');}
+   else{const s2=regionalSample(q,hourFrame.regional,'waves',pa,pb);v=s2.value;text('status',s2.source==='canary'?'Estimación de modelo · malla marina de Canarias · 0,25° · '+fHour.format(q.valid*1000)+' UTC':s2.source==='transition'?'Estimación de modelo · transición entre mallas marinas · '+fHour.format(q.valid*1000)+' UTC':'Estimación de modelo · malla marina mundial · 30° · '+fHour.format(q.valid*1000)+' UTC');requestMarinePoint(pa,pb);}}}
+ else if(release&&isCanaryField(field)&&hourFrame){const sample=regionalSample(q,hourFrame.regional,field,state.point.a,state.point.b);v=sample.value;const title=$('status');title.dataset.windSource=sample.source;text('status',field==='precipitation'&&v===null&&sample.source!=='world'?'Sin datos de lluvia · '+(sample.source==='canary'?'Canarias':'transición IFS'):sample.source==='canary'?'Malla IFS de Canarias · 0,25°':sample.source==='transition'?'Transición entre mallas IFS':'Malla mundial · '+(q.interpolated?'hora interpolada':'hora del modelo'));}
  else{delete $('status').dataset.windSource;if(field==='waves'&&!Array.isArray(q.waves)&&waveCache){const w=waveCache.pack.frames.find(f=>f.valid===q.valid);if(w){q={...q,waves:w.waves,direction:w.direction};}}
  v=sea&&!localCompute&&!seaAt(state.point.a,state.point.b)?null:gridSample(q[field],state.point.a,state.point.b,sea,false,q.grid||hourPack?.grid);}
  reading(v===null?'Sin datos':new Intl.NumberFormat('es-ES',{maximumFractionDigits:displayDigits(field)??(sea||['precipitation','snowfall','vorticity'].includes(field)?1:0)}).format(v),v===null?'':units[field]);}
@@ -95,7 +134,7 @@ function paintLegend(name='wind'){
 }
 function recenter(a,b,name){setCoordinate(a,b,name);const s=(a>=26.35&&a<=30.27&&b>=-19&&b<=-12.45)?3.7:6;send({type:'camera',a,b,span:s,pa:a,pb:b,go:true});const moved=Math.abs(a-gridCenter.lat)>gridCenter.span*0.25||Math.abs(b-gridCenter.lon)>gridCenter.span*0.25||Math.abs(s-gridCenter.span)>gridCenter.span*0.25;if(moved){gridCenter={lat:a,lon:b,span:s};loadHourPreview();}}
 async function paintInspection(){try{const [r,s]=await Promise.all([fetch('/frame_ifs.json'),fetch('/source-fixture-ifs.json')]);if(!r.ok||!s.ok)throw Error();const [d,q]=await Promise.all([r.json(),s.json()]);if(q.valid!==d.valid||q.run!==d.run||q.wind?.length!==108||!q.wind.every(Number.isFinite)||d.preview!==true||d.valid!==1798048800||d.run!==1797984000||state.mode!=='0')return;inspectionFrame=d;inspectionValues=q;paintPoint();paintLegend();const slot=Math.round((d.valid*1000-start)/3600000);if(slot>=0&&slot<72){$('hour').value=slot;hourUpdate();}text('caption','23 dic · 18:00 UTC');text('source','ECMWF Open Data · CC BY 4.0');$('hour').disabled=true;$('play').disabled=true;$('model').disabled=true;for(const b of $('dates').children)b.disabled=true;text('selected-hour','18:00 UTC');send(d);}catch{ text('status','Muestra local no disponible.');}}
-async function loadHourPreview(){try{const {requestUrl,toPack,CELLS,gridPoints}=await import('/forecast-source.js');const grid=gridPoints(gridCenter.lat,gridCenter.lon,gridCenter.span);const url=requestUrl('ecmwf_ifs025',16,grid);const fresh=hourCache&&hourCache.url===url&&Date.now()-hourCache.at<900000?hourCache:null;let d=null,stale=false;if(fresh)d=fresh.pack;else{const r=await fetch(url);if(!r.ok){if(hourCache){d=hourCache.pack;stale=true;}else throw Error('open-meteo '+r.status);}else d=toPack(await r.json(),'ecmwf_ifs025',grid);if(!stale)hourCache={url,at:Date.now(),pack:d};}if(d.model!=='ecmwf_ifs025'||d.frames.length<96||d.frames.some((x,i)=>!Number.isSafeInteger(x.valid)||x.valid!==d.frames[0].valid+i*3600||[x.wind,x.gust,x.east,x.north].some(y=>y?.length!==CELLS||!y.every(n=>n===null||Number.isFinite(n)))))throw Error();hourPack=d;start=d.frames[0].valid*1000;d.frames.forEach(f=>{f.grid=d.grid;});attachWaves(d);$('hour').max=String(d.frames.length-1);$('hour').value=release?String(Math.max(0,Math.min(d.frames.length-1,Math.floor((Date.now()-start)/3600000)))):'0';$('dates').replaceChildren();makeDays();showLayer(state.mode);mountWheel();const hh=String(new Date(d.frames[0].valid*1000).getUTCHours()).padStart(2,'0')+':00';text('status',stale?'Servicio ocupado · último dato bueno de '+hh+' UTC':(fresh?'Datos guardados de '+hh+' UTC':'Previsión al día · '+hh+' UTC'));}catch{ text('status',release?'Previsión no disponible en este momento.':'No está disponible la muestra horaria.');}}
+async function loadHourPreview(){try{const {requestUrl,toPack,CELLS,gridPoints}=await import('/forecast-source.js');const grid=gridPoints(gridCenter.lat,gridCenter.lon,gridCenter.span);const days=grid.lat.length>25?5:16;const url=requestUrl('ecmwf_ifs025',days,grid);const fresh=hourCache&&hourCache.url===url&&Date.now()-hourCache.at<900000?hourCache:null;let d=null,stale=false;if(fresh)d=fresh.pack;else{const r=await fetch(url);if(!r.ok){if(hourCache){d=hourCache.pack;stale=true;}else throw Error('open-meteo '+r.status);}else d=toPack(await r.json(),'ecmwf_ifs025',grid);if(!stale)hourCache={url,at:Date.now(),pack:d};}if(d.model!=='ecmwf_ifs025'||d.frames.length<96||d.frames.some((x,i)=>!Number.isSafeInteger(x.valid)||x.valid!==d.frames[0].valid+i*3600||[x.wind,x.gust,x.east,x.north].some(y=>y?.length!==grid.lat.length||!y.every(n=>n===null||Number.isFinite(n)))))throw Error();hourPack=d;start=d.frames[0].valid*1000;d.frames.forEach(f=>{f.grid=d.grid;});attachWaves(d);$('hour').max=String(d.frames.length-1);$('hour').value=release?String(Math.max(0,Math.min(d.frames.length-1,Math.floor((Date.now()-start)/3600000)))):'0';$('dates').replaceChildren();makeDays();showLayer(state.mode);mountWheel();const hh=String(new Date(d.frames[0].valid*1000).getUTCHours()).padStart(2,'0')+':00';text('status',stale?'Servicio ocupado · último dato bueno de '+hh+' UTC':(fresh?'Datos guardados de '+hh+' UTC':'Previsión al día · '+hh+' UTC'));}catch{ text('status',release?'Previsión no disponible en este momento.':'No está disponible la muestra horaria.');}}
 let wheel=null,wheelCanvas=null,hourCache=null;let waveCache=null,waveLoading=null;
 // Si la fuente ya nombra OpenStreetMap, se oculta el enlace fijo para no repetirlo.
 const osmCredit=$('osm-credit');
@@ -116,9 +155,42 @@ function fetchIfsScalars(){return Promise.resolve();}function fetchIfsScalarsUnu
 let regionalPack=null,regionalLoading=null,regionalNext=0;
 function prepareCanaryLayer(){if(!release||!hourPack||!isCanaryField(layerFields[state.mode])||state.air!=='IFS'||!viewMayNeedCanary(state.point,state.camera)||regionalLoading||Date.now()<regionalNext||regionalPack?.run===hourPack.latestDatasetRun&&Date.now()/1000-regionalPack.start<13*3600)return;regionalNext=Date.now()+300000;
  regionalLoading=getCanaryPack().then(pack=>{regionalPack=pack;const frame=hourPack.frames[Number($('hour').value)];if(state.air==='IFS'&&frame&&canaryLayerFrame(pack,hourPack.model,hourPack.latestDatasetRun,frame.valid,layerFields[state.mode]))requestHour();}).catch(()=>{}).finally(()=>{regionalLoading=null;});}
-function requestHour(skipRegional=false){if(!hourPack||!useMode(state.mode))return;const p=selectedPack();if(!p)return;const index=Number($('hour').value),frame=p.frames[index];if(!frame)return;const mode=state.mode,field=layerFields[mode];if(!skipRegional)prepareCanaryLayer();const regional=!skipRegional&&isCanaryField(field)&&p.model==='ecmwf_ifs025'&&regionalPack&&Date.now()/1000-regionalPack.start<13*3600?canaryLayerFrame(regionalPack,p.model,p.latestDatasetRun,frame.valid,field):null;if(mode==='8'&&!frame.vorticity)frame.vorticity=vorticity(frame);if(!frame[field]){if(p.model!=='ecmwf_ifs025'){text('status','Capa sin datos verificados para el modelo elegido.');return;}text('status','Cargando datos de la capa local…');fetchIfsScalars().then(()=>{if(state.mode===mode)requestHour();}).catch(()=>{if(state.mode===mode)text('status','No están disponibles los datos de esta capa.');});return;}const zone=mode==='9', id=1+index+(zone?24:0), g=localCompute?++hourSequence:(++hourSequence)*100+id; if(localCompute){const prev=pendingHour?.g;send({type:'texture-wait',g});if(prev)revoke(prev);}
- pendingHour={g,frame,mode,model:p.model,run:p.latestDatasetRun,regional};hourFrame=null;reading('—');text('caption','Preparando '+fHour.format(frame.valid*1000)+' UTC');text('status',release?'Cargando previsión…':'Cargando hora de la muestra local…');
- if(localCompute){if(!clientFrames){text('status','Capa de previsión no disponible en este navegador.');return;}const key=['wind','precipitation'].includes(field)?[packToken(p),frame.valid,field,regional?packToken(regionalPack):0].join('/'):null;const q={frame,g,mode:field,regional,key,grid:hourPack.grid};if(inFlightFrame)renderQueued=q;else{inFlightFrame=q;clientFrames.postMessage(q);}return;}
+// La malla mundial cubre solo unos grados alrededor del punto: si se aleja, hay que pedir
+// una malla mayor o la capa se queda en un rectangulo (eso eran las cajas palidas).
+let spanTimer=null;
+function followViewSpan(){const c=state.camera;if(!c||!hourPack||!release)return;const want=Math.min(170,Math.max(3.7,c.s*1.7));if(want<=gridCenter.span*1.6)return;clearTimeout(spanTimer);spanTimer=setTimeout(function fire(){if(pendingHour||inFlightFrame){spanTimer=setTimeout(fire,1200);return;}const c2=state.camera;if(!c2)return;const w2=Math.min(170,Math.max(3.7,c2.s*1.7));if(w2<=gridCenter.span*1.6)return;gridCenter={lat:c2.a,lon:c2.b,span:w2};loadHourPreview();},1600);}
+/** Malla marina regional (bloque `marine` del pack de Canarias) para la hora pedida. */
+function marineLayerFrame(pack,valid){
+ const m=pack?.marine;if(!m||!Array.isArray(m.points))return null;
+ const j=(valid-m.validFrom)/3600;if(!Number.isSafeInteger(j)||j<0||j>=m.n)return null;
+ const box=pack.area;if(!box)return null;
+ const data=m.points.map(row=>row?.[j]);
+ if(data.length!==box.rows*box.cols||!data.every(r=>Array.isArray(r)))return null;
+ let inter=null;
+ const c=pack.marineCoarse;
+ if(c&&Array.isArray(c.points)&&c.area){
+  const jc=(valid-c.validFrom)/3600;
+  if(Number.isSafeInteger(jc)&&jc>=0&&jc<c.n){
+   const rows=c.points.map(r=>{const v=r?.[jc]?.[0];return Number.isFinite(v)?v:null;});
+   const lat=[],lon=[];
+   for(let y=0;y<=Math.round((c.area.north-c.area.south)/c.step);y++)for(let x=0;x<=Math.round((c.area.east-c.area.west)/c.step);x++){lat.push(c.area.south+y*c.step);lon.push(c.area.west+x*c.step);}
+   if(rows.length===lat.length)inter={values:rows,grid:{lat,lon},area:c.area};
+  }
+ }
+ return {valid,run:m.validFrom,field:'waves',data:data.map(r=>[Number.isFinite(r[0])?r[0]:null]),inter};
+}
+function regionalFrameFor(p,frame,field){
+ if(!regionalPack||Date.now()/1000-regionalPack.start>=13*3600)return null;
+ if(field==='waves')return marineLayerFrame(regionalPack,frame.valid);
+ if(!isCanaryField(field)||p.model!=='ecmwf_ifs025')return null;
+ return canaryLayerFrame(regionalPack,p.model,p.latestDatasetRun,frame.valid,field);
+}
+/** El mar necesita su propio pack: si no está, la capa dice «Sin datos» en vez de inventar. */
+function prepareMarineLayer(){if(!release||!hourPack||layerFields[state.mode]!=='waves'||!viewMayNeedCanary(state.point,state.camera)||regionalLoading||Date.now()<regionalNext||regionalPack?.marine&&Date.now()/1000-regionalPack.start<13*3600)return;regionalNext=Date.now()+300000;
+ regionalLoading=getCanaryPack().then(pack=>{regionalPack=pack;if(state.mode==='1')requestHour();}).catch(()=>{}).finally(()=>{regionalLoading=null;});}
+function requestHour(skipRegional=false){if(!hourPack||!useMode(state.mode))return;const p=selectedPack();if(!p)return;const index=Number($('hour').value);let frame=p.frames[index];if(state.mode==='1'&&hourPack?.frames[index]){const want=hourPack.frames[index].valid;frame=p.frames.find(f=>f.valid===want)??p.frames.reduce((a,b)=>Math.abs(b.valid-want)<Math.abs(a.valid-want)?b:a,null);if(frame&&Math.abs(frame.valid-want)>3600)frame=null;}if(!frame){text('status','Sin datos de oleaje para esta hora.');return;}const mode=state.mode,field=layerFields[mode];if(!skipRegional){if(field==='waves')prepareMarineLayer();else prepareCanaryLayer();}const regional=skipRegional?null:regionalFrameFor(p,frame,field);if(mode==='8'&&!frame.vorticity)frame.vorticity=vorticity(frame);if(!frame[field]){if(p.model!=='ecmwf_ifs025'){text('status','Capa sin datos verificados para el modelo elegido.');return;}text('status','Cargando datos de la capa local…');fetchIfsScalars().then(()=>{if(state.mode===mode)requestHour();}).catch(()=>{if(state.mode===mode)text('status','No están disponibles los datos de esta capa.');});return;}const zone=mode==='9', id=1+index+(zone?24:0), g=localCompute?++hourSequence:(++hourSequence)*100+id; if(localCompute){const prev=pendingHour?.g;send({type:'texture-wait',g});if(prev)revoke(prev);}
+ pendingHour={g,frame,mode,field,num:Number(state.mode),model:p.model,run:p.latestDatasetRun,regional};hourFrame=null;reading('—');text('caption','Preparando '+fHour.format(frame.valid*1000)+' UTC');text('status',release?'Cargando previsión…':'Cargando hora de la muestra local…');
+ if(localCompute){if(!clientFrames){text('status','Capa de previsión no disponible en este navegador.');return;}const key=['wind','precipitation'].includes(field)?[packToken(p),frame.valid,field,regional?packToken(regionalPack):0].join('/'):null;const q={frame,g,mode:field,regional,key,grid:field==='waves'?null:hourPack.grid};if(inFlightFrame)renderQueued=q;else{inFlightFrame=q;clientFrames.postMessage(q);armFrameWatch(g);}return;}
  send({type:'texture',mode:Number(mode),g,parts:[[0,-180,0],[1,0,180]].map(([i,w,e])=>({i,w,e,n:85.05,s:-85.05,wind:!zone,coast:false}))});}
 function showHourResult(){const {frame,mode,model}=hourFrame;text('caption',new Intl.DateTimeFormat('es-ES',{timeZone:'UTC',day:'numeric',month:'short'}).format(frame.valid*1000)+' · '+fHour.format(frame.valid*1000)+' UTC');text('status',worldStatus(frame));text('source','Open-Meteo · '+({ecmwf_ifs025:'ECMWF IFS',ecmwf_wam:'ECMWF WAM',ncep_gfswave025:'NOAA GFS Wave',gfs_global:'NOAA GFS',dwd_icon_global_native:'DWD ICON'}[model])+' · CC BY 4.0');paintPoint();paintLegend(layerFields[mode]);}
 function stop(){if(timer){clearInterval(timer);timer=null;text('play','▶');}}
@@ -185,7 +257,7 @@ function repaintMap(){
 }
 function hourUpdate(){const t=start+Number($('hour').value)*3600000;const h=fHour.format(t)+' UTC';text('selected-hour',h);text('selected-date',fDate.format(t));$('hour').setAttribute('aria-valuetext',fDay.format(t)+' '+fDate.format(t)+', '+h);for(const b of $('dates').children){const sel=b.dataset.day===new Date(t).toISOString().slice(0,10);b.setAttribute('aria-pressed',String(sel));if(sel){const strip=b.parentNode;if(b.offsetLeft<strip.scrollLeft)strip.scrollLeft=b.offsetLeft;else if(b.offsetLeft+b.offsetWidth>strip.scrollLeft+strip.clientWidth)strip.scrollLeft=b.offsetLeft+b.offsetWidth-strip.clientWidth;}}requestHour();}
 function makeDays(){let old='';for(let i=0;i<=Number($('hour').max);i++){const t=start+i*3600000,day=new Date(t).toISOString().slice(0,10);if(day!==old){const b=document.createElement('button');const weekday=document.createElement('span'),date=document.createElement('span');weekday.textContent=fDay.format(t);date.textContent=fDate.format(t);b.append(weekday,date);b.dataset.day=day;b.addEventListener('click',()=>{stop();$('hour').value=i;hourUpdate();});$('dates').append(b);old=day;}}}
-function showLayer(mode){if(hourPack){pendingHour=null;hourFrame=null;$('legend').hidden=true;send({type:'clear',g:localCompute?++hourSequence:(++hourSequence)*100});if(localCompute){renderQueued=null;discardExcept(hourFrame?hourFrame.g:-1);}$('model').disabled=!localCompute&&['0','9'].includes(mode);$('hour').disabled=$('play').disabled=!useMode(mode);if($('hour').disabled)stop();for(const b of $('dates').children)b.disabled=$('hour').disabled;}if(inspectionFrame){send({type:'clear',g:2});inspectionFrame=null;inspectionValues=null;$('legend').hidden=true;$('hour').disabled=$('play').disabled=$('model').disabled=false;for(const b of $('dates').children)b.disabled=false;hourUpdate();}state.mode=mode;document.querySelector('main').dataset.weatherField=layerFields[mode]??'';delete $('status').dataset.windSource;pointIntro();const sat=mode==='satworld';const name=sat?'Satélite en color natural':names[Number(mode)];text('metric',layerFields[mode]==='precipitation'?'LLUVIA HORARIA ESTIMADA':name.toUpperCase());text('layer','Capas · '+name+' ▾');text('model',sat?'VIIRS ›':(mode==='1'?state.sea:state.air)+' ▾');reading('—');text('caption',sat?'NASA · NOAA-20':release?'Primera versión web':'Comprobación local · 4.1.2');text('source','© OpenStreetMap · Protomaps');if(sat){text('status','Comprobando fecha e imagen de NASA…');send({type:'provider',mode:'satworld'});}else{send({type:'provider',mode:'off'});text('status',release?'Previsión no disponible para esta capa.':'Pronóstico sin conectar en esta prueba.');if(hourPack){if(mode==='1'&&localCompute){const f0=hourPack.frames[Number($('hour').value)];if(f0&&Array.isArray(f0.waves))requestHour();else ensureWaves().then(pack=>{if(pack)hourPack.frames.forEach((f,i)=>{const w=pack.frames[i];if(w){f.waves=w.waves;f.direction=w.direction;}});showLayer('1');}).catch(()=>text('status','Datos de ola no disponibles ahora mismo.'));}else if(localCompute&&state.air!=='IFS'&&useMode(mode))loadAir();else if(state.air==='IFS'){if(localCompute)alignPack(hourPack);hourUpdate();}}}}
+function showLayer(mode){if(hourPack){pendingHour=null;hourFrame=null;$('legend').hidden=true;send({type:'clear',g:localCompute?++hourSequence:(++hourSequence)*100});if(localCompute){renderQueued=null;discardExcept(hourFrame?hourFrame.g:-1);}$('model').disabled=!localCompute&&['0','9'].includes(mode);$('hour').disabled=$('play').disabled=!useMode(mode);if($('hour').disabled)stop();for(const b of $('dates').children)b.disabled=$('hour').disabled;}if(inspectionFrame){send({type:'clear',g:2});inspectionFrame=null;inspectionValues=null;$('legend').hidden=true;$('hour').disabled=$('play').disabled=$('model').disabled=false;for(const b of $('dates').children)b.disabled=false;hourUpdate();}state.mode=mode;toggleAemet(mode==='1');document.querySelector('main').dataset.weatherField=layerFields[mode]??'';delete $('status').dataset.windSource;pointIntro();const sat=mode==='satworld';const name=sat?'Satélite en color natural':names[Number(mode)];text('metric',layerFields[mode]==='precipitation'?'LLUVIA HORARIA ESTIMADA':name.toUpperCase());text('layer','Capas · '+name+' ▾');text('model',sat?'VIIRS ›':(mode==='1'?state.sea:state.air)+' ▾');reading('—');text('caption',sat?'NASA · NOAA-20':release?'Primera versión web':'Comprobación local · 4.1.2');text('source','© OpenStreetMap · Protomaps');if(sat){text('status','Comprobando fecha e imagen de NASA…');send({type:'provider',mode:'satworld'});}else{send({type:'provider',mode:'off'});text('status',release?'Previsión no disponible para esta capa.':'Pronóstico sin conectar en esta prueba.');if(hourPack){if(mode==='1'&&localCompute){if(wavePacks.has(modelWaves[state.sea]))requestHour();else{text('status','Cargando datos de oleaje…');loadWave().then(()=>{if(state.mode==='1')requestHour();});}}else if(localCompute&&state.air!=='IFS'&&useMode(mode))loadAir();else if(state.air==='IFS'){if(localCompute)alignPack(hourPack);hourUpdate();}}}}
 function layers(){open('Capas de previsión',p=>{names.forEach((n,i)=>entry(p,n,()=>selectLayer(String(i))));entry(p,'Satélite en color natural',()=>showLayer('satworld'));});}
 for(const id of ['layer','layer-head'])$(id).addEventListener('click',layers);for(const b of document.querySelectorAll('.quick'))b.addEventListener('click',()=>selectLayer(b.dataset.mode));
 let placeWorker=null,searchId=0;
@@ -267,3 +339,5 @@ for(const [id,d] of [['zoomin',true],['zoomout',false]])$(id).addEventListener('
 $('relief').addEventListener('click',()=>{state.relief=!state.relief;$('relief').setAttribute('aria-pressed',String(state.relief));send({type:'relief',on:state.relief});});
 $('expand').addEventListener('click',()=>{const on=document.querySelector('main').classList.toggle('focus');$('expand').setAttribute('aria-label',on?'Mostrar hora y detalles':'Ampliar vista del mapa');});
 $('hour').addEventListener('input',()=>{stop();hourUpdate();});$('play').addEventListener('click',()=>{if(timer){stop();return;}text('play','Ⅱ');timer=setInterval(()=>{$('hour').value=(Number($('hour').value)+1)%(Number($('hour').max)+1);hourUpdate();},hourPack?1100:650);});makeDays();hourUpdate();
+
+window.__ui=()=>({mode:state.mode,camera:state.camera,status:(document.getElementById('status')||{}).textContent,value:(document.getElementById('value')||{}).textContent,dates:(document.getElementById('dates')||{children:[]}).children.length,gridCenter:{lat:gridCenter.lat,lon:gridCenter.lon,span:gridCenter.span},pack:hourPack?{frames:hourPack.frames.length,lat:hourPack.grid.lat.length,lon:hourPack.grid.lon.length}:null,hourFrame:hourFrame?{g:hourFrame.g,field:hourFrame.field}:null,lastWorker:window.__lastWorker||null,lastAtlas:window.__lastAtlas||null});

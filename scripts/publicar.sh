@@ -24,5 +24,5 @@ while read -r sha path _; do
   [ "$got" = "$sha" ] || { echo "SHA distinto: $f"; bad=1; }
 done < "$SRC/MANIFEST-SHA256.txt"
 [ "$(sha256sum ktgpu/atlasnative.js | cut -c1-64)" = "$(sha256sum ktgpu/atlasNative.js | cut -c1-64)" ] || { echo "atlasNative.js desincronizado"; bad=1; }
-[ "$bad" = 0 ] && echo "candidato listo y verificado (15/15 + atlasNative sincronizado)"
+[ "$bad" = 0 ] && echo "candidato listo y verificado (todos los SHA del manifiesto + atlasNative sincronizado)"
 exit "$bad"

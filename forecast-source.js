@@ -6,6 +6,14 @@ export const CELLS = GRID * GRID; // 25 puntos, la misma rejilla que la app
 
 /** Rejilla 5x5 centrada en (lat0, lon0) y del ancho de lo que se ve (span en grados). */
 export function gridPoints(lat0 = 28.4, lon0 = -15.6, span = 6) {
+  // Alejadísimo (>=95°) se usa la malla mundial 12x9 de la app (MapCoverage.world): 30° de paso.
+  if (span >= 95) {
+    const LAT = [-85.05, -65, -45, -22, 0, 22, 45, 65, 85.05];
+    const LON = Array.from({ length: 12 }, (_, i) => -180 + 30 * i);
+    const lat = [], lon = [];
+    for (const a of LAT) for (const b of LON) { lat.push(a); lon.push(b); }
+    return { lat, lon };
+  }
   const step = Math.max(0.05, span) / (GRID - 1);
   const lat = [], lon = [];
   for (let i = 0; i < GRID; i++) for (let j = 0; j < GRID; j++) {
@@ -38,7 +46,8 @@ const ms = kmh => (Number.isFinite(kmh) ? kmh / 3.6 : null);
 /** Convierte la respuesta de Open-Meteo en el paquete que consume la web. */
 export function toPack(data, model, grid = null) {
   const points = Array.isArray(data) ? data : [data];
-  if (points.length !== CELLS) throw new Error('rejilla incompleta: ' + points.length);
+  const want = grid && Array.isArray(grid.lat) ? grid.lat.length : CELLS;
+  if (points.length !== want) throw new Error('rejilla incompleta: ' + points.length);
   const times = points[0]?.hourly?.time;
   if (!Array.isArray(times) || times.length === 0) throw new Error('sin horas');
   const frames = times.map((valid, h) => {
@@ -87,7 +96,8 @@ export function waveUrl(model = 'ecmwf_wam025', days = 16, grid = gridPoints()) 
 /** Paquete de ola con la misma forma que el atmosférico: frames con waves[] y direction[]. */
 export function toWavePack(data, model = 'ecmwf_wam025', grid = null) {
   const points = Array.isArray(data) ? data : [data];
-  if (points.length !== CELLS) throw new Error('rejilla de ola incompleta: ' + points.length);
+  const want = grid && Array.isArray(grid.lat) ? grid.lat.length : CELLS;
+  if (points.length !== want) throw new Error('rejilla de ola incompleta: ' + points.length);
   const times = points[0]?.hourly?.time;
   if (!Array.isArray(times) || times.length === 0) throw new Error('sin horas de ola');
   const frames = times.map((valid, h) => {

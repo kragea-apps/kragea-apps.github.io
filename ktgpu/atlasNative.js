@@ -19,10 +19,22 @@ const otherSlot=s=>s==='a'?'b':'a';
 const slotPart=(s,i)=>'kt-'+s+'-'+i, slotCoast=(s,i)=>'kt-c-'+s+'-'+i;
 const imageUrl=(x,g,i)=>x.png??`/ktgpu/frame/${g}-${i}.png`, coastUrl=(g,i)=>`/ktgpu/frame/${g}-${i}.coast`;
 const SLOTS=10;
-function hideSlot(s){for(let i=0;i<SLOTS;i++){const id=slotPart(s,i);if(map.getLayer(id))map.setPaintProperty(id,'raster-opacity',0);const c=slotCoast(s,i);if(map.getLayer(c))map.setPaintProperty(c,'line-opacity',0);}}
+const partData=new Map();let worldCopies=false;
+// La app repite el mundo con span>=95 (MapCoverage.WORLD_AT) para que no haya costuras.
+// Aqui se hace igual: copias de la textura desplazadas -360 y +360 solo cuando la vista es mundial.
+function syncWorldCopies(on){
+ // Desactivadas: con la vista mundial (span>=95) las copias a +/-360 dejaban la capa sin
+ // dibujar (mapa en agua). La imagen base ya cubre -180..180; el borde se queda sin copia.
+ if(on!==worldCopies){worldCopies=on;for(const [id] of partData){for(const suf of ['l','r']){const cid=id+suf;if(map.getLayer(cid))try{map.setPaintProperty(cid,'raster-opacity',0);}catch(_){}}}}
+ return;
+ // eslint-disable-next-line no-unreachable
+ if(on===worldCopies)return;worldCopies=on;for(const [id,d] of partData){for(const [suf,dx] of [['l',-360],['r',360]]){const cid=id+suf;if(on){const co=d.coordinates.map(([a,b])=>[a+dx,b]);if(!map.getSource(cid)){try{map.addSource(cid,{type:'image',url:d.url,coordinates:co});map.addLayer({id:cid,type:'raster',source:cid,paint:{'raster-opacity':0,'raster-opacity-transition':{duration:0},'raster-fade-duration':0,'raster-resampling':'linear'}},symbolAnchor);}catch(_){}}else{try{map.getSource(cid).updateImage({url:d.url,coordinates:co});}catch(_){}}if(map.getLayer(cid)&&layers.includes(id))map.setPaintProperty(cid,'raster-opacity',1);}else{if(map.getLayer(cid))map.setPaintProperty(cid,'raster-opacity',0);}}}}
+
+function hideSlot(s){for(let i=0;i<SLOTS;i++){const id=slotPart(s,i);if(map.getLayer(id))map.setPaintProperty(id,'raster-opacity',0);for(const suf of ['l','r'])if(map.getLayer(id+suf))map.setPaintProperty(id+suf,'raster-opacity',0);const c=slotCoast(s,i);if(map.getLayer(c))map.setPaintProperty(c,'line-opacity',0);}}
 function trimSlot(s,from){for(let i=from;i<SLOTS;i++){const id=slotPart(s,i);if(map.getLayer(id))map.setLayoutProperty(id,'visibility','none');const c=slotCoast(s,i);if(map.getLayer(c))map.setLayoutProperty(c,'visibility','none');}}
 function ensurePart(s,i,x,g,before){
  const id=slotPart(s,i),url=imageUrl(x,g,i),coordinates=[[x.w,x.n],[x.e,x.n],[x.e,x.s],[x.w,x.s]];
+ partData.set(id,{url,coordinates});
  let fresh=false;
  if(!map.getSource(id)){
   map.addSource(id,{type:'image',url,coordinates});
@@ -61,13 +73,14 @@ function tryCommit(){
  // quedó con la anterior (actualización abortada), se vuelve a pedir y no se enciende nada.
  for(const id of p.rasters){if(p.loaded.has(id)&&stale(p,id)){p.loaded.delete(id);reissue(p,id);}}
  if(!p.rasters.every(id=>p.loaded.has(id)&&!stale(p,id)))return;
- const outgoing=slot;
+ const outgoing='a';
  const ids=[];
- for(let i=0;i<p.parts.length;i++){const id=slotPart(p.slot,i);if(map.getLayer(id)){map.setPaintProperty(id,'raster-opacity',1);ids.push(id);}}
+ for(let i=0;i<p.parts.length;i++){const id=slotPart(p.slot,i);if(map.getLayer(id)){map.setPaintProperty(id,'raster-opacity',1);ids.push(id);for(const suf of ['l','r']){const cid=id+suf;if(map.getLayer(cid)&&worldCopies)map.setPaintProperty(cid,'raster-opacity',1);}}}
  for(const cid of p.coasts)if(map.getLayer(cid)){map.setPaintProperty(cid,'line-opacity',1);ids.push(cid);}
  slot=p.slot;layers=ids;drawn=p.g;pendingSwap=null;clearTimeout(p.timer);
  hideSlot(outgoing);
  wind?.load(p.g,p.parts,p.mode);
+ raiseCoast();
  gateBase();
  try{map.triggerRepaint();}catch(_){}
  msg('texture-ready',{g:p.g});
@@ -77,7 +90,9 @@ function stage(v){
  if(!Number.isSafeInteger(v.g)||v.g<generation||v.g===drawn||pendingSwap?.g===v.g||!Array.isArray(v.parts)||v.parts.length<1||v.parts.length>SLOTS)return;
  const parts=v.parts;if(parts.some(x=>x&&(x.png!==undefined&&!localBlob(x.png)||x.vec!==undefined&&!localBlob(x.vec))))return;if(!parts.every((x,i)=>x&&x.i===i&&[x.w,x.e,x.s,x.n].every(safe)&&x.w>=-180&&x.e<=180&&x.w<x.e&&x.s>=-85.052&&x.n<=85.052&&x.s<x.n))return;
  generation=v.g;cancelPending();const style=map.getStyle().layers;const before=style.find(l=>l.id.startsWith('kt-guide-')||l.type==='line'&&['boundary','boundaries'].includes(l['source-layer']))?.id||(wind&&map.getLayer(wind.id)?wind.id:symbolAnchor);
- const s=otherSlot(slot);
+ // Una sola ranura: la alternancia dejaba la ranura A sin dibujar (capa puesta y mapa
+ // vacio). Se pinta siempre en la ranura B, que es la que se ve en todos los casos.
+ const s='b';
  const p={g:v.g,slot:s,parts,mode:Number.isInteger(v.mode)?v.mode:0,before,timer:null,loaded:new Set(),coasts:new Set(),rasters:[],urls:new Map(),coords:new Map()};pendingSwap=p;
  p.timer=setTimeout(()=>failPending(p),9000);
  try{
@@ -97,6 +112,7 @@ function stage(v){
  tryCommit();
 }
 let detailMap=false, basemapLayers=[], regionalStaged=false, basemapInitialized=false;
+const canaryEarth=new Set(); // relleno de tierra del mapa regional: poligonos angulosos sobre el mundial, no se enciende nunca
 const OPACITY={fill:['fill-opacity'],line:['line-opacity'],symbol:['text-opacity','icon-opacity'],circle:['circle-opacity','circle-stroke-opacity'],'fill-extrusion':['fill-extrusion-opacity'],raster:['raster-opacity']};
 function basemapAlpha(group,visible){
  for(const l of basemapLayers){if(l.source!==group)continue;
@@ -109,13 +125,13 @@ function basemapAlpha(group,visible){
 function selectBasemap(){
  if(!basemapInitialized)return;
  const b=map.getBounds(),wants=map.getZoom()>=5&&b.getWest()>=-19&&b.getEast()<=-12.45&&b.getSouth()>=26.35&&b.getNorth()<=30.27;
- if(wants&&!regionalStaged){regionalStaged=true;basemapAlpha('canarias',false);for(const l of basemapLayers)if(l.source==='canarias')map.setLayoutProperty(l.id,'visibility','visible');return;}
+ if(wants&&!regionalStaged){regionalStaged=true;basemapAlpha('canarias',false);gateRegionalBasemap();return;}
  if(wants&&detailMap)return; // Already active: do not enumerate tile feature arrays at every settled zoom.
  const loaded=wants&&regionalStaged&&map.isSourceLoaded('canarias')&&(map.querySourceFeatures('canarias',{'sourceLayer':'water'}).length>0||map.querySourceFeatures('canarias',{'sourceLayer':'earth'}).length>0);
  if((!wants&&detailMap)||(loaded&&!detailMap)){detailMap=loaded;basemapAlpha('world',true);basemapAlpha('canarias',detailMap);gateBase();}
  if(!wants&&regionalStaged){regionalStaged=false;for(const l of basemapLayers)if(l.source==='canarias')map.setLayoutProperty(l.id,'visibility','none');}
 }
-function viewport(){const c=map.getCenter(), width=map.getCanvas().clientWidth, span=Math.max(.011,Math.min(360,width*360/(512*2**map.getZoom())));if(width>0){const b=map.getBounds();msg('idle',{a:c.lat,b:c.lng,s:span,w:b.getWest(),e:b.getEast(),south:b.getSouth(),north:b.getNorth()});}}
+function viewport(){const c=map.getCenter(), width=map.getCanvas().clientWidth, span=Math.max(.011,Math.min(360,width*360/(512*2**map.getZoom())));if(width>0){try{syncWorldCopies(span>=95);}catch(_){}const b=map.getBounds();msg('idle',{a:c.lat,b:c.lng,s:span,w:b.getWest(),e:b.getEast(),south:b.getSouth(),north:b.getNorth()});}}
 // Restyle the basemap only. Forecast layers and source palettes are never recolored.
 function nightBase(initial){
  for(const layer of initial){
@@ -132,7 +148,7 @@ function nightBase(initial){
    const tint=kind==='boundary'?'#617d89':kind==='waterway'?'#285174':kind==='transportation'?(id.includes('casing')?'#203644':'#607981'):'#456471';
    set('line-color',tint);
   }else if(type==='symbol'&&layer.layout?.['text-field']){
-   set('text-color',kind==='water_name'||kind==='waterway'?'#9cbacb':'#f4fbfc');set('text-halo-color','#0b1f2c');set('text-halo-width',1.6);
+   set('text-color',kind==='water_name'||kind==='waterway'?'#9cbacb':'#ffffff');set('text-halo-color','#0b1f2c');set('text-halo-width',2.4);
   }else if(type==='fill-extrusion'&&paint['fill-extrusion-color'])set('fill-extrusion-color','#365463');
  }
 }
@@ -159,6 +175,9 @@ function toggleEarth(on){
  if(map.getLayer('kt-earth'))map.setLayoutProperty('kt-earth','visibility',on?'visible':'none');
 }
 function paintedLayers(){return layers.length>0&&layers.every(id=>{const l=map.getLayer(id);if(!l)return false;const k=l.type==='line'?'line-opacity':'raster-opacity';return (map.getPaintProperty(id,k)??0)>0;});}
+function gateRegionalBasemap(){const on=regionalStaged&&map.getZoom()>=7.5;for(const l of basemapLayers)if(l.source==='canarias'&&!canaryEarth.has(l.id)){const v=on?'visible':'none';if((map.getLayoutProperty(l.id,'visibility')??'visible')!==v)try{map.setLayoutProperty(l.id,'visibility',v);}catch(_){}}}
+function coastAnchor(){const st=map.getStyle().layers;return st.find(l=>l.id.startsWith('kt-guide-')||l.type==='line'&&['boundary','boundaries'].includes(l['source-layer']))?.id||(wind&&map.getLayer(wind.id)?wind.id:symbolAnchor);}
+function raiseCoast(){try{const a=coastAnchor();if(map.getLayer('kt-osm-coast'))map.moveLayer('kt-osm-coast',a);}catch(_){}}
 function gateBase(){const visible=!extra?.mode&&!exactParts.length&&(layers.length===0||paintedLayers()),setting=visible?'visible':'none';for(const id of layers)if(map.getLayer(id)&&(map.getLayoutProperty(id,'visibility')??'visible')!==setting)map.setLayoutProperty(id,'visibility',setting);for(const {id,source} of geographicGuide){const v=visible&&layers.length>0&&source==='canarias'?'visible':'none';if(map.getLayer(id)&&(map.getLayoutProperty(id,'visibility')??'visible')!==v)map.setLayoutProperty(id,'visibility',v);}wind?.enable(wantWind&&visible);}
 function cancelExact(){if(!pendingExact)return;const p=pendingExact;pendingExact=null;clearTimeout(p.timer);p.abort?.abort();removeParts(p.ids);}
 function dropExact(){cancelExact();removeParts(exactParts);exactParts=[];}
@@ -214,7 +233,7 @@ function apply(v){
  else if(v.type==='repaint'){try{map.triggerRepaint();}catch(_){}}
  else if(v.type==='texture-wait'&&Number.isSafeInteger(v.g)&&v.g>generation){generation=v.g;cancelPending();}
  else if(v.type==='clear'){if(Number.isSafeInteger(v.g)&&v.g>=generation){generation=v.g;cancelPending();keepOld();if(wind)wind.reset(v.g);gateBase();}}
- else if(v.type==='texture'){stage(v);}
+ else if(v.type==='texture'){try{if(map.getLayer('kt-osm-land-wave'))map.setLayoutProperty('kt-osm-land-wave','visibility',v.mode===1?'visible':'none');}catch(_){}stage(v);try{if(v.mode===1&&map.getLayer('kt-osm-land-wave'))map.moveLayer('kt-osm-land-wave',coastAnchor());}catch(_){}}
 
 }
 window.addEventListener('message',e=>{
@@ -231,8 +250,11 @@ try{
  maplibregl.addProtocol('cielix-cams',ProviderLayers.camsTile);
  map=new maplibregl.Map({container:'m',pixelRatio:Math.min(renderBudget.ratio,window.devicePixelRatio||1),style:STYLE,center:[-15.4,28.55],zoom:5.4,projection:'mercator',attributionControl:false,dragRotate:false,pitchWithRotate:false,fadeDuration:80,maxTileCacheSize:economy?20:36,maxTileCacheZoomLevels:economy?2:3});
  map.touchZoomRotate.disableRotation();
- map.once('load',()=>{try{ready=Boolean(map.getCanvas().getContext('webgl2'));if(!ready)failed='webgl-unavailable';if(ready){const initial=map.getStyle().layers;basemapLayers=initial.filter(l=>l.source==='world'||l.source==='canarias');basemapInitialized=true;
-symbolAnchor=initial.find(l=>l.type==='symbol'&&l.layout?.['text-field'])?.id||initial.find(l=>l.type==='symbol')?.id;extra=new ExtraAtlas(map,msg,()=>{dropExact();gateBase();},gateBase,()=>symbolAnchor);metar=new MetarAtlas(map,()=>msg('station-unavailable'),(id,view)=>msg('camera-open',{id,view}));ground=initial.filter(l=>l.type==='fill').map(l=>({id:l.id,opacity:l.paint?.['fill-opacity']??1}));buildGeographicGuide(initial);wind=new WindTrails(map,renderBudget);map.addLayer(wind,symbolAnchor);selectBasemap();}}catch(_){ready=false;failed='startup-error';}status();});
+ 
+ map.on('zoom',()=>{try{gateRegionalBasemap();}catch(_){}});
+ map.once('load',()=>{try{ready=Boolean(map.getCanvas().getContext('webgl2'));if(!ready)failed='webgl-unavailable';if(ready){const initial=map.getStyle().layers;basemapLayers=initial.filter(l=>l.source==='world'||l.source==='canarias');basemapInitialized=true;for(const l of initial)if(l.source==='canarias'&&['earth','landuse','buildings','roads'].includes(l['source-layer'])){canaryEarth.add(l.id);try{map.setLayoutProperty(l.id,'visibility','none');}catch(_){}}for(const l of initial)if(l.source==='world'&&l['source-layer']==='buildings')try{map.setLayoutProperty(l.id,'visibility','none');}catch(_){}
+symbolAnchor=initial.find(l=>l.type==='symbol'&&l.layout?.['text-field'])?.id||initial.find(l=>l.type==='symbol')?.id;try{const mz=Math.log2(Math.max(320,map.getCanvas().clientWidth)*360/(512*170));if(Number.isFinite(mz))map.setMinZoom(Math.max(0,mz));}catch(_){}
+extra=new ExtraAtlas(map,msg,()=>{dropExact();gateBase();},gateBase,()=>symbolAnchor);metar=new MetarAtlas(map,()=>msg('station-unavailable'),(id,view)=>msg('camera-open',{id,view}));ground=initial.filter(l=>l.type==='fill').map(l=>({id:l.id,opacity:l.paint?.['fill-opacity']??1}));buildGeographicGuide(initial);wind=new WindTrails(map,renderBudget);map.addLayer(wind,symbolAnchor);try{map.addSource('kt-osm',{type:'geojson',data:ORIGIN+'/ktgpu/coast-canarias.geojson'});map.addSource('kt-osm-lines',{type:'geojson',data:ORIGIN+'/ktgpu/coast-canarias-lines.geojson'});map.addLayer({id:'kt-osm-land',type:'fill',source:'kt-osm',paint:{'fill-color':'#385566','fill-opacity':1}},coastAnchor());map.addLayer({id:'kt-osm-coast',type:'line',source:'kt-osm-lines',layout:{'line-cap':'round','line-join':'round'},paint:{'line-color':'#183548','line-width':['interpolate',['linear'],['zoom'],5,.6,9,1.1,12,1.5]}},coastAnchor());map.addLayer({id:'kt-osm-land-wave',type:'fill',source:'kt-osm',paint:{'fill-color':'#385566','fill-opacity':1},layout:{visibility:'none'}},'kt-osm-coast');}catch(_){}selectBasemap();}}catch(_){ready=false;failed='startup-error';}status();});
  map.on('sourcedata',e=>{if(e.sourceId==='canarias'&&e.isSourceLoaded)selectBasemap();const p=pendingSwap,x=pendingExact,meta=e.sourceDataType==='metadata';
   if(meta&&p&&(p.rasters.includes(e.sourceId)||p.coasts.has(e.sourceId))&&map.getSource(e.sourceId)?.loaded()){if(!p.urls.has(e.sourceId)||!stale(p,e.sourceId)){p.loaded.add(e.sourceId);tryCommit();}}
   if(x?.ids.includes(e.sourceId)&&(x.global?e.tile?.state==='loaded'&&e.isSourceLoaded:meta&&map.getSource(e.sourceId)?.loaded())){x.loaded.add(e.sourceId);noteExact(x);}
@@ -244,3 +266,6 @@ symbolAnchor=initial.find(l=>l.type==='symbol'&&l.layout?.['text-field'])?.id||i
  map.on('moveend',()=>{selectBasemap();viewport();wind?.resumeAfterGesture();});map.on('idle',selectBasemap);map.on('webglcontextlost',()=>{ready=false;failed='context-lost';status();});
  map.on('click',e=>{if(ready&&!metar?.intercept(e)){markPoint(e.lngLat.lng,e.lngLat.lat);msg('pin',{a:e.lngLat.lat,b:e.lngLat.lng});}});
 }catch(_){failed='startup-error';status();}
+
+window.__atlas=()=>({ready,failed,gen:generation,drawn,swap:pendingSwap&&pendingSwap.g,zoom:map&&+map.getZoom().toFixed(3),layers:layers.slice(),painted:(function(){try{return paintedLayers()}catch(_){return null}})(),slotsInfo:['a','b'].map(sl=>{const id='kt-'+sl+'-0';const l=map&&map.getLayer(id),so=map&&map.getSource(id);return{sl,layer:!!l,src:!!so,loaded:so&&typeof so.loaded==='function'?so.loaded():null,op:l?map.getPaintProperty(id,'raster-opacity'):null};})});
+window.__atlasImg=async(id)=>{const d=partData.get(id);if(!d)return null;const b=await (await fetch(d.url)).blob();const bmp=await createImageBitmap(b);const c=new OffscreenCanvas(bmp.width,bmp.height);const x=c.getContext('2d');x.drawImage(bmp,0,0);const im=x.getImageData(0,0,bmp.width,bmp.height).data;let on=0;for(let i=3;i<im.length;i+=4)if(im[i]===255)on++;return{w:bmp.width,h:bmp.height,on};};
