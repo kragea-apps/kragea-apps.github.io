@@ -237,7 +237,10 @@ function apply(v){
 
 }
 window.addEventListener('message',e=>{
- if(port||e.data!=='kragea-atlas-port'||e.ports.length!==1||(e.origin&&e.origin!==ORIGIN))return;
+ if(e.data!=='kragea-atlas-port'||e.ports.length!==1||(e.origin&&e.origin!==ORIGIN))return;
+ // Se admite un canal nuevo: si la página reconecta, el anterior deja de valer.
+ try{if(port)port.close();}catch(_){}
+ reported=false;
  port=e.ports[0];port.onmessage=ev=>{if(typeof ev.data!=='string'||ev.data.length>2048)return;try{const v=JSON.parse(ev.data);if(ready)apply(v);else if(v.type==='camera')queued=v;}catch(_){}};port.start();status();
 });
 try{

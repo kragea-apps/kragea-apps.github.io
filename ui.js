@@ -66,6 +66,9 @@ function capture(ev){let x;try{x=JSON.parse(ev.data);}catch{return;}if(!x||typeo
  else if(x.type==='provider-unavailable'||x.type==='provider-tiles-error'){if(state.mode==='satworld'){text('status','Satélite: fuente no disponible o cobertura incompleta.');}}
 }
 function connect(){port?.close();state.ready=false;const c=new MessageChannel();port=c.port1;port.onmessage=capture;atlas.contentWindow.postMessage('kragea-atlas-port',new URL(atlas.src).origin,[c.port2]);}
+// En GitHub Pages el iframe puede terminar de cargar antes de que este módulo se ejecute:
+// el evento load ya no llegaría y el mapa se quedaría sin canal (capa puesta y mapa vacío).
+try{if(atlas.contentDocument&&atlas.contentDocument.readyState==='complete')connect();}catch(_){}
 atlas.addEventListener('load',connect,{once:true});
 if(hourlyPreview)loadHourPreview();
 function open(t,build){pane.classList.toggle('warn-panel',t===responsiveWarningTitle);pane.classList.toggle('point-panel',t==='Pronóstico detallado');text('dialog-title',t);content.replaceChildren();build(content);if(!pane.open)pane.showModal();}
