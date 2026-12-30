@@ -41,7 +41,7 @@ function ensurePart(s,i,x,g,before){
   // La malla mundial es muy gruesa (celdas de miles de km): con NEAREST salen escalones
  // rectangulares. Se interpola en lineal cuando la parte cubre mucha extensión; la malla
  // regional de Canarias (0,25°) sigue con NEAREST, igual que la app.
-  map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':0,'raster-opacity-transition':{duration:0},'raster-fade-duration':0,'raster-resampling':(x.e-x.w)>12?'linear':'nearest'}},before);
+  map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':0,'raster-opacity-transition':{duration:0},'raster-fade-duration':0,'raster-resampling':(x.smooth===true||(x.e-x.w)>12)?'linear':'nearest'}},before);
   fresh=true;
  }else{
   map.getSource(id).updateImage({url,coordinates});
@@ -100,6 +100,9 @@ function stage(v){
    const x=parts[i];
    const made=ensurePart(s,i,x,v.g,before);
    const id=slotPart(s,i);
+   // El suavizado se fija en cada relevo: la fuente se crea una vez y si no se actualiza
+   // aquí, una malla regional gruesa se queda con el modo de la primera imagen.
+   try{if(map.getLayer(id))map.setPaintProperty(id,'raster-resampling',(x.smooth===true||(x.e-x.w)>12)?'linear':'nearest');}catch(_){}
    p.rasters.push(id);
    p.urls.set(id,made.url);p.coords.set(id,made.coordinates);
    if(x.coast===true)p.coasts.add(slotCoast(s,i));

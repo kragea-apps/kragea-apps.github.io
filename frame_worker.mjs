@@ -113,7 +113,8 @@ self.onmessage=async e=>{
     img.data[k]=color>>16;img.data[k+1]=(color>>8)&255;img.data[k+2]=color&255;img.data[k+3]=255;}}
   ctx.putImageData(img,0,0);
   const png=await canvas.convertToBlob({type:'image/png'});
-  return {i:0,w:box.w,e:box.e,n:box.n,s:box.s,wind:false,coast:false,png,vec:null};
+  // smooth: la malla regional es gruesa (5x5); sin interpolar salen bloques de celda.
+  return {i:0,w:box.w,e:box.e,n:box.n,s:box.s,wind:false,coast:false,smooth:true,png,vec:null};
  }
  const box=(sea||regional)?null:regionalBox(frame.grid);
  const parts=box?[await boxPart(frame,mode,box)]:await Promise.all([[0,-180,0],[1,0,180]].map(async([i,w,a])=>{
