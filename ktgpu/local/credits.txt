@@ -1,0 +1,7 @@
+Protomaps · © OpenStreetMap contributors, https://www.openstreetmap.org/copyright
+Source archive: https://build.protomaps.com/20261220.pmtiles
+Produced Work license and notices: https://github.com/protomaps/basemaps/blob/main/LICENSE_DATA.md (ODbL)
+World archive z0–4. Canary Islands archive z5–12 within the regional bounds.
+ESA WorldCover landcover is not rendered; it remains in the official archive's source tile layer. ESA WorldCover 2021 v200, CC BY 4.0, https://esa-worldcover.org/
+PMTiles JavaScript 4.5.0. Style from Protomaps Basemaps 5.7.2, adapted to remove landcover, use local fonts and sprites and separate two coverage areas.
+Basemaps Assets revision 028c18f713baecad011301ff7a69acc39bcc2ae7. Sprites from Mapzen, MIT. Noto glyphs SIL OFL 1.1 (fonts/OFL.txt).
