@@ -89,8 +89,19 @@ function tryCommit(){
  wind?.load(p.g,p.parts,p.mode);
  raiseCoast();
  gateBase();
+ nudgeCanvas();
  try{map.triggerRepaint();}catch(_){}
  msg('texture-ready',{g:p.g});
+}
+// Medido en Pages (31 dic 2026): tras varios relevos seguidos el canvas pinta bien pero el
+// compositor se queda con la textura vieja y el mapa se ve como agua plana. Un cambio real
+// del backing store del canvas obliga al compositor a tomar la textura nueva. Se hace sobre
+// canvas.width (no sobre el CSS) para no mover ni un pixel la caja del mapa.
+function nudgeCanvas(){
+ try{const c=map.getCanvas();if(!c||!c.width)return;const wpx=c.width,hpx=c.height;
+  c.width=wpx+1;c.height=hpx+1;map.resize();
+  setTimeout(()=>{try{if(!c.isConnected)return;map.resize();}catch(_){}},180);
+ }catch(_){}
 }
 function failPending(p){if(pendingSwap!==p)return;const g=p.g;cancelPending();msg('texture-failed',{g});}
 function stage(v){
@@ -184,7 +195,7 @@ function toggleEarth(on){
  basemapAlpha('world',true);if(regionalStaged)basemapAlpha('canarias',detailMap);
  if(map.getLayer('kt-earth'))map.setLayoutProperty('kt-earth','visibility',on?'visible':'none');
 }
-function paintedLayers(){return layers.length>0&&layers.every(id=>{const l=map.getLayer(id);if(!l)return false;const k=l.type==='line'?'line-opacity':'raster-opacity';return (map.getPaintProperty(id,k)??0)>0;});}
+function paintedLayers(){const c=map.getCanvas();if(!c||!c.width||!c.height)return false;return layers.length>0&&layers.every(id=>{const l=map.getLayer(id);if(!l)return false;const k=l.type==='line'?'line-opacity':'raster-opacity';return (map.getPaintProperty(id,k)??0)>0;});}
 function gateRegionalBasemap(){const on=regionalStaged&&map.getZoom()>=7.5;for(const l of basemapLayers)if(l.source==='canarias'&&!canaryEarth.has(l.id)){const v=on?'visible':'none';if((map.getLayoutProperty(l.id,'visibility')??'visible')!==v)try{map.setLayoutProperty(l.id,'visibility',v);}catch(_){}}}
 function coastAnchor(){const st=map.getStyle().layers;return st.find(l=>l.id.startsWith('kt-guide-')||l.type==='line'&&['boundary','boundaries'].includes(l['source-layer']))?.id||(wind&&map.getLayer(wind.id)?wind.id:symbolAnchor);}
 function raiseCoast(){try{const a=coastAnchor();if(map.getLayer('kt-osm-coast'))map.moveLayer('kt-osm-coast',a);}catch(_){}}
