@@ -43,7 +43,7 @@ if(clientFrames)clientFrames.onmessage=e=>{
   const urls=[],data=parts.map(({png,vec,...p})=>{const layer={...p,png:URL.createObjectURL(png)};urls.push(layer.png);if(vec){layer.vec=URL.createObjectURL(vec);urls.push(layer.vec);}return layer;});blobKeys.set(g,urls);
   send({type:'texture',g,mode:pendingHour.num,parts:data});
    // El mapa no se repinta solo al recibir la textura: se le pide un resize tras cargar las imágenes.
-   const imgs=data.map(x=>x.png);Promise.all(imgs.map(u=>new Promise(r=>{const i=new Image();i.onload=i.onerror=r;i.src=u;}))).then(()=>{try{atlas.contentWindow.dispatchEvent(new Event('resize'));}catch{}});
+   const imgs=data.map(x=>x.png);Promise.all(imgs.map(u=>new Promise(r=>{const i=new Image();i.onload=i.onerror=r;i.src=u;}))).then(()=>{try{send({type:'repaint'});}catch{}});
  }}
  if(renderQueued){const next=renderQueued;renderQueued=null;inFlightFrame=next;clientFrames.postMessage(next);armFrameWatch(next.g);}
 };
@@ -255,7 +255,7 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 function selectLayer(mode){showLayer(mode);}
 /** El mapa a veces no repinta al recibir la textura: se le pide un resize, con un reintento corto. */
 function repaintMap(){
- const fire=()=>{try{send({type:'repaint'});}catch{}try{atlas.contentWindow.dispatchEvent(new Event('resize'));}catch{}};
+ const fire=()=>{try{send({type:'repaint'});}catch{}};
  fire();setTimeout(fire,250);setTimeout(fire,900);
 }
 function hourUpdate(){const t=start+Number($('hour').value)*3600000;const h=fHour.format(t)+' UTC';text('selected-hour',h);text('selected-date',fDate.format(t));$('hour').setAttribute('aria-valuetext',fDay.format(t)+' '+fDate.format(t)+', '+h);for(const b of $('dates').children){const sel=b.dataset.day===new Date(t).toISOString().slice(0,10);b.setAttribute('aria-pressed',String(sel));if(sel){const strip=b.parentNode;if(b.offsetLeft<strip.scrollLeft)strip.scrollLeft=b.offsetLeft;else if(b.offsetLeft+b.offsetWidth>strip.scrollLeft+strip.clientWidth)strip.scrollLeft=b.offsetLeft+b.offsetWidth-strip.clientWidth;}}requestHour();}

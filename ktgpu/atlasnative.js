@@ -240,7 +240,13 @@ function apply(v){
  else if(v.type==='relief'){toggleEarth(v.on===true);}
  else if(v.type==='motion'){wantWind=v.on===true;gateBase();}
  else if(v.type==='zoom'){v.in?map.zoomIn({duration:210}):map.zoomOut({duration:210});}
- else if(v.type==='repaint'){try{map.triggerRepaint();}catch(_){}}
+ else if(v.type==='repaint'){
+  // MapLibre borra el canvas al recibir un evento resize de ventana (trackResize) y en algunos
+  // estados ya no vuelve a pintar. Aqui no se redimensiona nada: solo se pide un frame, con un
+  // reintento en el siguiente, para que el commit de la textura se vea siempre.
+  try{map.triggerRepaint();}catch(_){}
+  try{requestAnimationFrame(()=>{try{map.triggerRepaint();}catch(_){}});}catch(_){}
+ }
  else if(v.type==='texture-wait'&&Number.isSafeInteger(v.g)&&v.g>generation){generation=v.g;cancelPending();}
  else if(v.type==='clear'){if(Number.isSafeInteger(v.g)&&v.g>=generation){generation=v.g;cancelPending();keepOld();if(wind)wind.reset(v.g);gateBase();}}
  else if(v.type==='texture'){try{if(map.getLayer('kt-osm-land-wave'))map.setLayoutProperty('kt-osm-land-wave','visibility',v.mode===1?'visible':'none');}catch(_){}stage(v);try{if(v.mode===1&&map.getLayer('kt-osm-land-wave'))map.moveLayer('kt-osm-land-wave',coastAnchor());}catch(_){}}
