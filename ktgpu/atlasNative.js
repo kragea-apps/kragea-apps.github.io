@@ -44,8 +44,15 @@ function ensurePart(s,i,x,g,before){
   map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':0,'raster-opacity-transition':{duration:0},'raster-fade-duration':0,'raster-resampling':(x.smooth===true||(x.e-x.w)>12)?'linear':'nearest'}},before);
   fresh=true;
  }else{
-  map.getSource(id).updateImage({url,coordinates});
-  if(map.getLayoutProperty(id,'visibility')==='none')map.setLayoutProperty(id,'visibility','visible');
+  // Medido en produccion (Pages, 31 dic): tras varios updateImage seguidos MapLibre deja de
+  // dibujar la capa aunque la fuente este cargada y con imagen valida; el pipeline raster se
+  // queda muerto para todo el estilo. Recrear la fuente y la capa con la URL nueva si pinta.
+  // Se recrea siempre, con opacidad 0 hasta el commit para no parpadear.
+  try{if(map.getLayer(id))map.removeLayer(id);}catch(_){}
+  try{if(map.getSource(id))map.removeSource(id);}catch(_){}
+  map.addSource(id,{type:'image',url,coordinates});
+  map.addLayer({id,type:'raster',source:id,paint:{'raster-opacity':0,'raster-opacity-transition':{duration:0},'raster-fade-duration':0,'raster-resampling':(x.smooth===true||(x.e-x.w)>12)?'linear':'nearest'}},before);
+  fresh=true;
  }
  const cid=slotCoast(s,i);
  if(x.coast===true){
