@@ -1,7 +1,7 @@
 # Renueva los paquetes de la web de Windswell: malla regional de Canarias (aire),
 # mallas marinas (fina 0,25° + intermedia 1°) y paquete mundial de ola 12×9.
-# Coste por ejecución en Open-Meteo: 299 (aire) + 299 (marina fina) + 299 (marina intermedia) + 108 (ola mundial) = 1.005 unidades.
-# Con 8 ejecuciones al día son ~8.040 de las 10.000 diarias del plan gratuito: margen de ~2.000.
+# Coste por ejecución en Open-Meteo: 299 (aire) + 299 (marina fina) + 299 (marina intermedia) + 108 (ola mundial) + 108 (polvo mundial) = 1.113 unidades.
+# Con 8 ejecuciones al día son ~8.904 de las 10.000 diarias del plan gratuito: margen de ~1.100.
 # No lo pongas cada hora: se pasa de cuota.
 name: windswell-pack
 on:
@@ -27,14 +27,17 @@ jobs:
         run: node canary-marine.mjs ifs-canarias-punto.json ifs-canarias-punto.json
       - name: Paquete mundial de ola (12×9, misma malla que la app)
         run: node world-wave.mjs ecmwf_wam.json
+      - name: Paquete mundial de polvo en suspensión (12×9, CAMS global)
+        run: node world-dust.mjs dust_world.json
       - name: Validación rápida
         run: |
           node -e "const d=require('./ifs-canarias-punto.json');if(d.points.length!==299||!d.marine||d.marine.points.length!==299||!d.marineCoarse||d.marineCoarse.points.length!==299)process.exit(1);console.log('pack aire+mar ok',d.start)"
           node -e "const d=require('./ecmwf_wam.json');if(d.format!=='windswell-world-waves-1'||d.frames.length!==96||d.frames[0].waves.length!==108)process.exit(1);console.log('ola mundial ok',d.frames[0].valid)"
+          node -e "const d=require('./dust_world.json');if(d.format!=='windswell-world-dust-1'||d.frames.length!==96||d.frames[0].dust.length!==108)process.exit(1);console.log('polvo mundial ok',d.frames[0].valid)"
       - name: Publicar los paquetes
         run: |
           git config user.name  "windswell-pack"
           git config user.email "pack@users.noreply.github.com"
-          git add ifs-canarias-punto.json ecmwf_wam.json
+          git add ifs-canarias-punto.json ecmwf_wam.json dust_world.json
           git diff --cached --quiet || git commit -m "paquetes: aire + mar + ola mundial $(date -u +%FT%TZ)"
           git push
