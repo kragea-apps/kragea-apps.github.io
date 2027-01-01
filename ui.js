@@ -339,7 +339,7 @@ if(warningInspection){$('warnings').hidden=false;$('warnings').addEventListener(
   }
  })().catch(()=>{if(!pane.open||$('dialog-title').textContent!==responsiveWarningTitle)return;content.replaceChildren();note(content,'No se pueden comprobar los avisos ahora. No significa que no haya avisos.');});
  });}
-$('model').addEventListener('click',()=>{if(state.mode==='satworld'){open('Fuente del satélite',p=>note(p,'NASA EOSDIS GIBS · NOAA-20 VIIRS. '+$('caption').textContent));return;}const sea=state.mode==='1';open('Modelo del mapa',p=>{for(const [label,value] of (sea?[['ECMWF WAM','WAM'],['NOAA GFS Wave','GFS Wave']]:[['ECMWF IFS','IFS'],['NOAA GFS','GFS'],['DWD ICON','ICON']]))entry(p,label,()=>{state[sea?'sea':'air']=value;showLayer(state.mode);});});});
+$('model').addEventListener('click',()=>{if(state.mode==='satworld'){open('Fuente del satélite',p=>note(p,'NASA EOSDIS GIBS · NOAA-20 VIIRS. '+$('caption').textContent));return;}const sea=state.mode==='1';open('Modelo del mapa',p=>{for(const [label,value] of (sea?[['ECMWF WAM','WAM']]:[['ECMWF IFS','IFS'],['NOAA GFS','GFS'],['DWD ICON','ICON']]))entry(p,label,()=>{state[sea?'sea':'air']=value;showLayer(state.mode);});});});
 for(const [id,d] of [['zoomin',true],['zoomout',false]])$(id).addEventListener('click',()=>send({type:'zoom',in:d}));
 $('relief').addEventListener('click',()=>{state.relief=!state.relief;$('relief').setAttribute('aria-pressed',String(state.relief));send({type:'relief',on:state.relief});});
 $('expand').addEventListener('click',()=>{const on=document.querySelector('main').classList.toggle('focus');$('expand').setAttribute('aria-label',on?'Mostrar hora y detalles':'Ampliar vista del mapa');});
