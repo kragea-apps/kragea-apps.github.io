@@ -46,7 +46,21 @@ for(let y=0;y<AREA.rows;y++)for(let x=0;x<AREA.cols;x++){lat.push((AREA.south+y*
 const url=new URL('https://api.open-meteo.com/v1/forecast');
 url.search=new URLSearchParams({latitude:lat.join(','),longitude:lon.join(','),hourly:HOURLY,models:'ecmwf_ifs025',forecast_days:'5',timeformat:'unixtime',cell_selection:'nearest'});
 
-const response=await fetch(url,{signal:AbortSignal.timeout(60000)});
+// Un timeout puntual de Open-Meteo no debe tirar la ronda entera: reintenta con espera.
+const ATTEMPTS=3;
+let response;
+for(let attempt=1;attempt<=ATTEMPTS;attempt++){
+ try{
+  response=await fetch(url,{signal:AbortSignal.timeout(60000)});
+  if(response.status<500||attempt===ATTEMPTS)break;
+ }catch(err){
+  response=undefined;
+  if(attempt===ATTEMPTS)throw err;
+ }
+ const wait=attempt*5000;
+ console.warn('Open-Meteo sin respuesta útil ('+(response?('HTTP '+response.status):'timeout o red')+'); reintento '+(attempt+1)+'/'+ATTEMPTS+' en '+(wait/1000)+' s');
+ await new Promise(r=>setTimeout(r,wait));
+}
 const cost=response.headers.get('x-ratelimit-cost'),limit=response.headers.get('x-ratelimit-limit');
 console.log('Open-Meteo',response.status,'coste',cost,'límite',limit);
 if(!response.ok){console.error((await response.text()).slice(0,400));process.exit(1);}
